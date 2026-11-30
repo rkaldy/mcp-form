@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 import litellm
 import pytest
@@ -10,16 +11,15 @@ from form.llm.model import HealthCheckResult
 
 
 @pytest.fixture
-def plugin_instruction() -> Instruction:
+def plugin_instruction(monkeypatch: pytest.MonkeyPatch) -> str:
     """Load a caller-owned instruction outside the built-in LLM package."""
-    return Instruction.from_resource(
-        "example.match_activity", "tests.unit.llm", "fixtures/plugin.md"
-    )
+    monkeypatch.syspath_prepend(Path(__file__).parent / "fixtures")
+    return "instruction_plugin.match_activity"
 
 
 @pytest.mark.anyio
 async def test_query_uses_instruction_from_another_package(
-    plugin_instruction: Instruction,
+    plugin_instruction: str,
     llm: LLM,
     mocker: MockerFixture,
     caplog: pytest.LogCaptureFixture,
@@ -46,7 +46,7 @@ async def test_query_uses_instruction_from_another_package(
         ),
     }
     assert any(
-        record.getMessage().startswith("example.match_activity: ")
+        record.getMessage().startswith("instruction_plugin.match_activity: ")
         for record in caplog.records
     )
 
@@ -54,6 +54,4 @@ async def test_query_uses_instruction_from_another_package(
 def test_missing_instruction_resource_fails_at_load():
     """Report a missing packaged prompt before attempting an LLM request."""
     with pytest.raises(FileNotFoundError):
-        Instruction.from_resource(
-            "example.missing", "tests.unit.llm", "fixtures/missing.md"
-        )
+        Instruction.from_resource("form.service.scan.missing")

@@ -5,19 +5,21 @@ from typing import Self
 
 @dataclass(frozen=True)
 class Instruction:
-    """An instruction owned by the LLM package or any caller, such as a plugin."""
-
     code: str
     text: str
 
     @classmethod
-    def from_resource(cls, code: str, package: str, resource: str) -> Self:
-        """Read a UTF-8 package resource verbatim; load before entering async code.
+    def from_resource(cls, code: str) -> Self:
+        """Read ``<root package>/prompts/<code>.md`` as UTF-8 verbatim.
 
-        ``resource`` is relative to the owning Python package. Missing packages or
-        resources propagate their standard import or filesystem exceptions.
+        The first segment of the dotted code identifies its root Python package;
+        the remaining segments namespace the instruction without importing modules.
+        Missing packages or files propagate their standard exceptions. This method
+        performs synchronous I/O and must run outside the async event loop.
         """
         return cls(
             code=code,
-            text=files(package).joinpath(resource).read_text(encoding="utf-8"),
+            text=files(code.partition(".")[0])
+            .joinpath("prompts", f"{code}.md")
+            .read_text(encoding="utf-8"),
         )

@@ -1,5 +1,6 @@
 """Stateless structured queries through LiteLLM."""
 
+import asyncio
 import json
 import logging
 from base64 import b64encode
@@ -16,7 +17,6 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from form.exceptions import FatalError
 from form.llm.instruction import Instruction
-from form.llm.instructions import HEALTH_CHECK
 from form.llm.model import HealthCheckResult, LLMBase
 from form.settings import Settings, get_settings
 
@@ -53,11 +53,12 @@ class LLM:
 
     async def query[OutputType: LLMBase](
         self,
-        instruction: Instruction,
+        instruction: str,
         input_data: BaseModel | str | bytes,
         output_type: type[OutputType],
     ) -> OutputType:
-        """Query with text, a model, or JPEG bytes and validate the structured answer."""
+        """Load an instruction by dotted code and query with text, a model, or JPEG."""
+        prompt = await asyncio.to_thread(Instruction.from_resource, instruction)
         try:
             if isinstance(input_data, bytes):
                 width, height = imagesize.get(BytesIO(input_data), exif_rotation=False)
@@ -92,7 +93,7 @@ class LLM:
                 model=self.model,
                 api_key=self.api_key.get_secret_value(),
                 messages=[
-                    {"role": "system", "content": instruction.text},
+                    {"role": "system", "content": prompt.text},
                     {"role": "user", "content": content},
                 ],
                 response_format=output_type,
@@ -113,7 +114,7 @@ class LLM:
                 or not choice.message.content
             ):
                 raise FatalError("Provider did not return a complete structured answer")
-            LLM._log(instruction.code, choice.message.content)
+            LLM._log(instruction, choice.message.content)
             return output_type.model_validate_json(
                 choice.message.content, strict=True, extra="forbid"
             )
@@ -133,7 +134,7 @@ class LLM:
 
     async def health(self) -> bool:
         """Check the LLM is ready to user"""
-        await self.query(HEALTH_CHECK, "Reply Ok", HealthCheckResult)
+        await self.query("form.llm.health_check", "Reply Ok", HealthCheckResult)
         return True
 
 

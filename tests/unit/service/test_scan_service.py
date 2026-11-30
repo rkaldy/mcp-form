@@ -8,7 +8,6 @@ from pydantic import ValidationError
 
 from form.crud.session import SessionCRUD
 from form.exceptions import FatalError, UserInputError
-from form.llm.instructions import ROTATE_CROP, SCAN
 from form.llm.model import BoundingBox, Coord, FieldType, FormTransformation
 from form.model.form import Form
 from form.model.session import Review, ReviewRequest, Session, SessionStatus
@@ -62,7 +61,7 @@ async def test_normalize(
     assert session.extracted_data is None
     image_service.normalize.assert_called_once_with(b"original-jpeg")
     llm.query.assert_awaited_once_with(
-        ROTATE_CROP, b"normalized-jpeg", FormTransformation
+        "form.service.scan.rotate_crop", b"normalized-jpeg", FormTransformation
     )
     image_service.rotate_crop.assert_called_once_with(
         b"normalized-jpeg", transformation.rotate, transformation.crop
@@ -82,7 +81,7 @@ async def test_scan(
     await scan_service.sessions.save_image(session.session_id, b"stored-jpeg")
     reviews = await scan_service.scan(session.session_id)
 
-    llm.query.assert_awaited_once_with(SCAN, b"stored-jpeg", Form)
+    llm.query.assert_awaited_once_with("form.service.scan.scan", b"stored-jpeg", Form)
     image_service.normalize.assert_not_called()
     assert [item.path for item in reviews] == [
         "static_fields.date",

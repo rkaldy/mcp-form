@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from form.exceptions import FatalError
-from form.llm.instructions import HEALTH_CHECK, ROTATE_CROP, SCAN
+from form.llm.instruction import Instruction
 from form.llm.llm import LLM
 from form.llm.model import BoundingBox, Coord, FormTransformation, HealthCheckResult
 from form.model.form import Form
@@ -27,7 +27,7 @@ async def test_query_sends_original_jpeg_and_its_dimensions(
         "form.llm.llm.litellm.acompletion", return_value=blank_form_response
     )
 
-    result = await llm.query(SCAN, scan_jpeg, Form)
+    result = await llm.query("form.service.scan.scan", scan_jpeg, Form)
 
     assert isinstance(result, Form)
     assert result.static_fields.activity_name.value is None
@@ -36,7 +36,10 @@ async def test_query_sends_original_jpeg_and_its_dimensions(
     completion.assert_awaited_once()
     assert completion.call_args.kwargs["response_format"] is Form
     messages = completion.call_args.kwargs["messages"]
-    assert messages[0] == {"role": "system", "content": SCAN.text}
+    assert messages[0] == {
+        "role": "system",
+        "content": Instruction.from_resource("form.service.scan.scan").text,
+    }
     content = messages[1]["content"]
     assert "31 × 17 pixels" in content[0]["text"]
     header, encoded_image = content[1]["image_url"]["url"].split(",", 1)
@@ -57,14 +60,17 @@ async def test_query_sends_text_with_configured_options(
     completion = mocker.patch("form.llm.llm.litellm.acompletion", return_value=response)
     llm.config["reasoning_effort"] = "low"
 
-    result = await llm.query(HEALTH_CHECK, "Reply OK.", HealthCheckResult)
+    result = await llm.query("form.llm.health_check", "Reply OK.", HealthCheckResult)
 
     assert result == HealthCheckResult(message="OK")
     completion.assert_awaited_once_with(
         model=settings.llm_model,
         api_key=settings.llm_api_key.get_secret_value(),
         messages=[
-            {"role": "system", "content": HEALTH_CHECK.text},
+            {
+                "role": "system",
+                "content": Instruction.from_resource("form.llm.health_check").text,
+            },
             {"role": "user", "content": [{"type": "text", "text": "Reply OK."}]},
         ],
         response_format=HealthCheckResult,
@@ -92,7 +98,7 @@ async def test_query_rejects_missing_or_refused_answers(
     with pytest.raises(
         FatalError, match="Provider did not return a complete structured answer"
     ):
-        await llm.query(HEALTH_CHECK, "Reply OK.", HealthCheckResult)
+        await llm.query("form.llm.health_check", "Reply OK.", HealthCheckResult)
 
 
 @pytest.mark.anyio
@@ -109,7 +115,7 @@ async def test_query_redacts_api_key_in_provider_errors(
     mocker.patch("form.llm.llm.litellm.acompletion", side_effect=error)
 
     with pytest.raises(FatalError, match="Failure with \\*\\*\\*") as caught:
-        await llm.query(HEALTH_CHECK, "Reply OK.", HealthCheckResult)
+        await llm.query("form.llm.health_check", "Reply OK.", HealthCheckResult)
 
     assert caught.value.__context__ is None
 
@@ -131,13 +137,16 @@ async def test_query_serializes_structured_input(
     )
     input_data = QueryInput(activity="Synthetic činnost", date=date(2026, 1, 2))
 
-    result = await llm.query(SCAN, input_data, Form)
+    result = await llm.query("form.service.scan.scan", input_data, Form)
 
     assert isinstance(result, Form)
     assert result.table_fields == []
     completion.assert_awaited_once()
     messages = completion.call_args.kwargs["messages"]
-    assert messages[0] == {"role": "system", "content": SCAN.text}
+    assert messages[0] == {
+        "role": "system",
+        "content": Instruction.from_resource("form.service.scan.scan").text,
+    }
     assert messages[1]["role"] == "user"
     assert messages[1]["content"][0]["type"] == "text"
     assert json.loads(messages[1]["content"][0]["text"]) == {
@@ -171,14 +180,16 @@ async def test_query_accepts_a_different_instruction_and_output_model(
     )
     completion = mocker.patch("form.llm.llm.litellm.acompletion", return_value=response)
 
-    result = await llm.query(ROTATE_CROP, scan_jpeg, FormTransformation)
+    result = await llm.query(
+        "form.service.scan.rotate_crop", scan_jpeg, FormTransformation
+    )
 
     assert result == transformation
     assert isinstance(result, FormTransformation)
     assert completion.call_args.kwargs["response_format"] is FormTransformation
     assert completion.call_args.kwargs["messages"][0] == {
         "role": "system",
-        "content": ROTATE_CROP.text,
+        "content": Instruction.from_resource("form.service.scan.rotate_crop").text,
     }
 
 
@@ -196,7 +207,7 @@ async def test_query_rejects_invalid_structured_output(
     mocker.patch("form.llm.llm.litellm.acompletion", return_value=response)
 
     with pytest.raises(FatalError) as caught:
-        await llm.query(HEALTH_CHECK, "Reply OK.", HealthCheckResult)
+        await llm.query("form.llm.health_check", "Reply OK.", HealthCheckResult)
 
     assert caught.value.__context__ is None
     assert "invalid" not in str(caught.value)

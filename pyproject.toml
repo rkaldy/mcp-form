@@ -40,7 +40,7 @@ filterwarnings = ['ignore:Items? .* on TypedDict class .* (is|are) using the `Re
 where = ["src"]
 
 [tool.setuptools.package-data]
-form = ["static/*", "static/assets/*", "llm/prompts/*.md"]
+form = ["static/*", "static/assets/*", "prompts/*.md"]
 
 [tool.mypy]
 explicit_package_bases = true

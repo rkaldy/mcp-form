@@ -8,7 +8,7 @@ Correctly split fields with type `Name` to given name and surname.
 
 Confidence expresses confidence in the transcribed value, from 0 to 100. If the field is clearly empty, set value to null and confidence to 100.
 
-Return dates as YYYY-MM-DD only when the full date is unambiguous. If the year is missing, assume the current year.
+Return dates as `YYYY-MM-DD` only when the full date is unambiguous. If the year is missing, assume the current year.
 
 Extract table rows in their visual order. Include partially filled rows. Skip completely empty rows.
 

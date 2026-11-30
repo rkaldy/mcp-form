@@ -5,7 +5,6 @@ import litellm
 import pytest
 from pytest_mock import MockerFixture
 
-from form.llm.instructions import SCAN
 from form.llm.llm import LLM
 from form.model.form import Form
 
@@ -46,13 +45,13 @@ async def test_query_truncates_debug_log_without_modifying_result(
     """Public query logs abbreviated nested text while returning the complete extraction."""
     mocker.patch("form.llm.llm.litellm.acompletion", return_value=long_form_response)
     with caplog.at_level(logging.DEBUG, logger="form.llm.llm"):
-        result = await llm.query(SCAN, scan_jpeg, Form)
+        result = await llm.query("form.service.scan.scan", scan_jpeg, Form)
 
     records = [record for record in caplog.records if record.name == "form.llm.llm"]
     assert len(records) == 1
     event, payload = records[0].getMessage().split(": ", 1)
     logged = json.loads(payload)
-    assert event == SCAN.code
+    assert event == "form.service.scan.scan"
     assert (
         logged["static_fields"]["activity_name"]["value"] == "ž" * 30 + "... (31 chars)"
     )
@@ -77,5 +76,5 @@ async def test_query_does_not_log_form_without_debug(
     """A normal query produces no form payload log when debug logging is disabled."""
     mocker.patch("form.llm.llm.litellm.acompletion", return_value=long_form_response)
     with caplog.at_level(logging.INFO, logger="form.llm.llm"):
-        await llm.query(SCAN, scan_jpeg, Form)
+        await llm.query("form.service.scan.scan", scan_jpeg, Form)
     assert not [record for record in caplog.records if record.name == "form.llm.llm"]

@@ -11,7 +11,6 @@ from uuid import UUID
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from form.exceptions import FatalError, UserInputError
-from form.llm.instructions import ROTATE_CROP, SCAN
 from form.llm.llm import LLM
 from form.llm.model import BoundingBox, FieldType, FormField, FormTransformation, Name
 from form.model.form import Form
@@ -105,7 +104,7 @@ class ScanService:
             session = self.sessions.create()
             normalized = self.images.normalize(scanned_form)
             transformation = await self.llm.query(
-                ROTATE_CROP, normalized, FormTransformation
+                "form.service.scan.rotate_crop", normalized, FormTransformation
             )
             cropped = self.images.rotate_crop(
                 normalized, transformation.rotate, transformation.crop
@@ -124,7 +123,7 @@ class ScanService:
                 session_id, SessionStatus.NORMALIZING, SessionStatus.SCANNING
             )
             form_scan = await self.sessions.load_image(session_id)
-            form = await self.llm.query(SCAN, form_scan, Form)
+            form = await self.llm.query("form.service.scan.scan", form_scan, Form)
             session.extracted_data = json.loads(form.model_dump_json())
             self.sessions.save(session, SessionStatus.REVIEWING)
             return self._review_fields(form)
