@@ -49,7 +49,7 @@ async def test_normalize(
         rotate=90,
         crop=BoundingBox(top_left=Coord(x=10, y=20), bottom_right=Coord(x=110, y=220)),
     )
-    llm.scan.return_value = transformation
+    llm.query.return_value = transformation
 
     await scan_service.normalize(b"original-jpeg")
 
@@ -61,7 +61,7 @@ async def test_normalize(
     assert session.status == SessionStatus.NORMALIZING
     assert session.extracted_data is None
     image_service.normalize.assert_called_once_with(b"original-jpeg")
-    llm.scan.assert_awaited_once_with(
+    llm.query.assert_awaited_once_with(
         Instruction.ROTATE_CROP, b"normalized-jpeg", FormTransformation
     )
     image_service.rotate_crop.assert_called_once_with(
@@ -82,7 +82,7 @@ async def test_scan(
     await scan_service.sessions.save_image(session.session_id, b"stored-jpeg")
     reviews = await scan_service.scan(session.session_id)
 
-    llm.scan.assert_awaited_once_with(Instruction.SCAN, b"stored-jpeg", Form)
+    llm.query.assert_awaited_once_with(Instruction.SCAN, b"stored-jpeg", Form)
     image_service.normalize.assert_not_called()
     assert [item.path for item in reviews] == [
         "static_fields.date",
@@ -224,7 +224,7 @@ async def test_normalization_failure_removes_session(
     image_service.normalize.side_effect = OSError("synthetic image failure")
     with pytest.raises(FatalError):
         await scan_service.normalize(b"invalid JPEG")
-    llm.scan.assert_not_awaited()
+    llm.query.assert_not_awaited()
     assert db_conn.execute("SELECT session_id FROM sessions").fetchall() == []
 
 
@@ -234,7 +234,7 @@ async def test_llm_failure_removes_image_and_session(
 ):
     """Translate provider failures with their cause after removing both resources."""
     error = RuntimeError("synthetic provider failure")
-    llm.scan.side_effect = error
+    llm.query.side_effect = error
     await scan_service.sessions.save_image(session.session_id, b"stored-jpeg")
     with pytest.raises(FatalError) as caught:
         await scan_service.scan(session.session_id)

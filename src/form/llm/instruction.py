@@ -3,6 +3,7 @@ from typing import Self
 
 
 class Instruction(Enum):
+    HEALTH_CHECK = ("HEALTH_CHECK", "Reply OK")
     ROTATE_CROP = (
         "ROTATE_CROP",
         """

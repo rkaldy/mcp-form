@@ -16,7 +16,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from form.exceptions import FatalError
 from form.llm.instruction import Instruction
-from form.llm.model import LLMBase
+from form.llm.model import HealthCheckResult, LLMBase
 from form.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -50,15 +50,50 @@ class LLM:
             json.dumps(truncate(json.loads(json_data)), ensure_ascii=False),
         )
 
-    async def query[OutputType: BaseModel](
-        self, messages: list[dict], output_type: type[OutputType] | None = None
-    ) -> str:
+    async def query[OutputType: LLMBase](
+        self,
+        instruction: Instruction,
+        input_data: BaseModel | str | bytes,
+        output_type: type[OutputType],
+    ) -> OutputType:
+        """Query with text, a model, or JPEG bytes and validate the structured answer."""
         try:
+            if isinstance(input_data, bytes):
+                width, height = imagesize.get(BytesIO(input_data), exif_rotation=False)
+                if width <= 0 or height <= 0:
+                    raise FatalError("Could not determine JPEG image dimensions")
+                image_url = (
+                    f"data:image/jpeg;base64,{b64encode(input_data).decode('ascii')}"
+                )
+                content = [
+                    {
+                        "type": "text",
+                        "text": f"Image dimensions: {width} × {height} pixels.",
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": image_url},
+                        "detail": "original",
+                    },
+                ]
+            else:
+                content = [
+                    {
+                        "type": "text",
+                        "text": input_data
+                        if isinstance(input_data, str)
+                        else json.dumps(input_data.model_dump(mode="json")),
+                    }
+                ]
+
             result = await litellm.acompletion(
                 **self.config,
                 model=self.model,
                 api_key=self.api_key.get_secret_value(),
-                messages=messages,
+                messages=[
+                    {"role": "system", "content": instruction.value},
+                    {"role": "user", "content": content},
+                ],
                 response_format=output_type,
                 stream=False,
                 num_retries=0,
@@ -77,7 +112,10 @@ class LLM:
                 or not choice.message.content
             ):
                 raise FatalError("Provider did not return a complete structured answer")
-            return choice.message.content
+            LLM._log(instruction.code, choice.message.content)
+            return output_type.model_validate_json(
+                choice.message.content, strict=True, extra="forbid"
+            )
         except ValidationError as error:
             message = str(
                 error.errors(
@@ -94,46 +132,8 @@ class LLM:
 
     async def health(self) -> bool:
         """Check the LLM is ready to user"""
-        await self.query([{"role": "user", "content": "Reply OK."}])
+        await self.query(Instruction.HEALTH_CHECK, "Reply Ok", HealthCheckResult)
         return True
-
-    async def scan[OutputType: LLMBase](
-        self, instruction: Instruction, image: bytes, output_type: type[OutputType]
-    ) -> OutputType:
-        """Extract a form from JPEG file contents without changing the image."""
-        width, height = imagesize.get(BytesIO(image), exif_rotation=False)
-        if width <= 0 or height <= 0:
-            raise FatalError("Could not determine JPEG image dimensions")
-        image_url = f"data:image/jpeg;base64,{b64encode(image).decode('ascii')}"
-        messages: list[dict] = [
-            {"role": "system", "content": instruction.value},
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Image dimensions: {width} × {height} pixels.",
-                    },
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": image_url},
-                        "detail": "original",
-                    },
-                ],
-            },
-        ]
-        result = await self.query(messages, output_type)
-        LLM._log(instruction.code, result)
-        try:
-            return output_type.model_validate_json(result, strict=True, extra="forbid")
-        except ValidationError as error:
-            raise FatalError(
-                str(
-                    error.errors(
-                        include_input=False, include_context=False, include_url=False
-                    )
-                )
-            )
 
 
 def get_llm(settings: Annotated[Settings, Depends(get_settings)]):

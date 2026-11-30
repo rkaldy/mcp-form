@@ -104,7 +104,7 @@ class ScanService:
         try:
             session = self.sessions.create()
             normalized = self.images.normalize(scanned_form)
-            transformation = await self.llm.scan(
+            transformation = await self.llm.query(
                 Instruction.ROTATE_CROP, normalized, FormTransformation
             )
             cropped = self.images.rotate_crop(
@@ -124,7 +124,7 @@ class ScanService:
                 session_id, SessionStatus.NORMALIZING, SessionStatus.SCANNING
             )
             form_scan = await self.sessions.load_image(session_id)
-            form = await self.llm.scan(Instruction.SCAN, form_scan, Form)
+            form = await self.llm.query(Instruction.SCAN, form_scan, Form)
             session.extracted_data = json.loads(form.model_dump_json())
             self.sessions.save(session, SessionStatus.REVIEWING)
             return self._review_fields(form)

@@ -1,19 +1,22 @@
+import json
 from base64 import b64decode
+from datetime import date
 
 import litellm
 import pytest
+from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from form.exceptions import FatalError
 from form.llm.instruction import Instruction
 from form.llm.llm import LLM
-from form.llm.model import BoundingBox, Coord, FormTransformation
+from form.llm.model import BoundingBox, Coord, FormTransformation, HealthCheckResult
 from form.model.form import Form
 from form.settings import Settings
 
 
 @pytest.mark.anyio
-async def test_scan_sends_original_jpeg_and_its_dimensions(
+async def test_query_sends_original_jpeg_and_its_dimensions(
     mocker: MockerFixture,
     blank_form_response: litellm.ModelResponse,
     scan_jpeg: bytes,
@@ -24,7 +27,7 @@ async def test_scan_sends_original_jpeg_and_its_dimensions(
         "form.llm.llm.litellm.acompletion", return_value=blank_form_response
     )
 
-    result = await llm.scan(Instruction.SCAN, scan_jpeg, Form)
+    result = await llm.query(Instruction.SCAN, scan_jpeg, Form)
 
     assert isinstance(result, Form)
     assert result.static_fields.activity_name.value is None
@@ -42,25 +45,29 @@ async def test_scan_sends_original_jpeg_and_its_dimensions(
 
 
 @pytest.mark.anyio
-async def test_health_sends_minimal_prompt_with_configured_options(
+async def test_query_sends_text_with_configured_options(
     mocker: MockerFixture,
     llm: LLM,
     settings: Settings,
 ):
-    """Check connectivity without sending a form schema or overriding reasoning."""
+    """Send plain text with the instruction, schema, and configured provider options."""
     response = litellm.ModelResponse(
-        choices=[{"message": {"role": "assistant", "content": "OK"}}]
+        choices=[{"message": {"role": "assistant", "content": '{"message":"OK"}'}}]
     )
     completion = mocker.patch("form.llm.llm.litellm.acompletion", return_value=response)
     llm.config["reasoning_effort"] = "low"
 
-    assert await llm.health() is True
+    result = await llm.query(Instruction.HEALTH_CHECK, "Reply OK.", HealthCheckResult)
 
+    assert result == HealthCheckResult(message="OK")
     completion.assert_awaited_once_with(
         model=settings.llm_model,
         api_key=settings.llm_api_key.get_secret_value(),
-        messages=[{"role": "user", "content": "Reply OK."}],
-        response_format=None,
+        messages=[
+            {"role": "system", "content": Instruction.HEALTH_CHECK.value},
+            {"role": "user", "content": [{"type": "text", "text": "Reply OK."}]},
+        ],
+        response_format=HealthCheckResult,
         reasoning_effort="low",
         timeout=settings.llm_timeout,
         stream=False,
@@ -71,7 +78,7 @@ async def test_health_sends_minimal_prompt_with_configured_options(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("content,refusal", [("", None), ("OK", "Refused")])
-async def test_health_rejects_missing_or_refused_answers(
+async def test_query_rejects_missing_or_refused_answers(
     mocker: MockerFixture, content: str, refusal: str | None, llm: LLM
 ):
     """Reject responses that do not establish successful text generation."""
@@ -85,11 +92,11 @@ async def test_health_rejects_missing_or_refused_answers(
     with pytest.raises(
         FatalError, match="Provider did not return a complete structured answer"
     ):
-        await llm.health()
+        await llm.query(Instruction.HEALTH_CHECK, "Reply OK.", HealthCheckResult)
 
 
 @pytest.mark.anyio
-async def test_health_redacts_api_key_in_provider_errors(
+async def test_query_redacts_api_key_in_provider_errors(
     mocker: MockerFixture, llm: LLM
 ):
     """Translate provider errors without exposing the configured API key."""
@@ -102,39 +109,51 @@ async def test_health_redacts_api_key_in_provider_errors(
     mocker.patch("form.llm.llm.litellm.acompletion", side_effect=error)
 
     with pytest.raises(FatalError, match="Failure with \\*\\*\\*") as caught:
-        await llm.health()
+        await llm.query(Instruction.HEALTH_CHECK, "Reply OK.", HealthCheckResult)
 
     assert caught.value.__context__ is None
 
 
+class QueryInput(BaseModel):
+    activity: str
+    date: date
+
+
 @pytest.mark.anyio
-async def test_query_returns_provider_text(
+async def test_query_serializes_structured_input(
     mocker: MockerFixture,
     llm: LLM,
     blank_form_response: litellm.ModelResponse,
 ):
-    """A structured query passes the schema to the provider and returns its raw JSON text."""
+    """Serialize a Pydantic input as a JSON object and return the validated output model."""
     completion = mocker.patch(
         "form.llm.llm.litellm.acompletion", return_value=blank_form_response
     )
-    messages = [{"role": "user", "content": "Return a synthetic form."}]
+    input_data = QueryInput(activity="Synthetic činnost", date=date(2026, 1, 2))
 
-    result = await llm.query(messages, Form)
+    result = await llm.query(Instruction.SCAN, input_data, Form)
 
-    assert isinstance(result, str)
-    assert Form.model_validate_json(result).table_fields == []
+    assert isinstance(result, Form)
+    assert result.table_fields == []
     completion.assert_awaited_once()
-    assert completion.call_args.kwargs["messages"] == messages
+    messages = completion.call_args.kwargs["messages"]
+    assert messages[0] == {"role": "system", "content": Instruction.SCAN.value}
+    assert messages[1]["role"] == "user"
+    assert messages[1]["content"][0]["type"] == "text"
+    assert json.loads(messages[1]["content"][0]["text"]) == {
+        "activity": "Synthetic činnost",
+        "date": "2026-01-02",
+    }
     assert completion.call_args.kwargs["response_format"] is Form
 
 
 @pytest.mark.anyio
-async def test_scan_accepts_a_different_instruction_and_output_model(
+async def test_query_accepts_a_different_instruction_and_output_model(
     mocker: MockerFixture,
     llm: LLM,
     scan_jpeg: bytes,
 ):
-    """The generic scan supports localization without assuming the Form schema."""
+    """The generic query supports localization without assuming the Form schema."""
     transformation = FormTransformation(
         rotate=90,
         crop=BoundingBox(top_left=Coord(x=1, y=2), bottom_right=Coord(x=30, y=16)),
@@ -152,7 +171,7 @@ async def test_scan_accepts_a_different_instruction_and_output_model(
     )
     completion = mocker.patch("form.llm.llm.litellm.acompletion", return_value=response)
 
-    result = await llm.scan(Instruction.ROTATE_CROP, scan_jpeg, FormTransformation)
+    result = await llm.query(Instruction.ROTATE_CROP, scan_jpeg, FormTransformation)
 
     assert result == transformation
     assert isinstance(result, FormTransformation)
@@ -161,3 +180,23 @@ async def test_scan_accepts_a_different_instruction_and_output_model(
         "role": "system",
         "content": Instruction.ROTATE_CROP.value,
     }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "content", ['{"message":"invalid"}', '{"message":"OK","extra":1}']
+)
+async def test_query_rejects_invalid_structured_output(
+    mocker: MockerFixture, llm: LLM, content: str
+):
+    """Reject schema violations and additional fields without retaining unsafe context."""
+    response = litellm.ModelResponse(
+        choices=[{"message": {"role": "assistant", "content": content}}]
+    )
+    mocker.patch("form.llm.llm.litellm.acompletion", return_value=response)
+
+    with pytest.raises(FatalError) as caught:
+        await llm.query(Instruction.HEALTH_CHECK, "Reply OK.", HealthCheckResult)
+
+    assert caught.value.__context__ is None
+    assert "invalid" not in str(caught.value)

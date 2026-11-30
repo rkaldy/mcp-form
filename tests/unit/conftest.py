@@ -64,7 +64,7 @@ def image_service(mocker: MockerFixture):
 @pytest.fixture
 def llm(mocker: MockerFixture, form: Form):
     llm = mocker.create_autospec(LLM, instance=True)
-    llm.scan.return_value = form
+    llm.query.return_value = form
     return llm
 
 

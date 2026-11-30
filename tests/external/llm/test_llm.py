@@ -8,7 +8,7 @@ from pydantic_settings import SettingsConfigDict
 
 from form.llm.instruction import Instruction
 from form.llm.llm import LLM
-from form.llm.model import FormTransformation, Name
+from form.llm.model import FormTransformation, HealthCheckResult, Name
 from form.model.form import Form
 from form.service.image import ImageService
 from form.service.session import SessionService
@@ -36,17 +36,24 @@ def raw_jpg() -> bytes:
 
 
 @pytest.mark.anyio
-async def test_llm_health(llm: LLM):
-    """Verify the configured live provider returns a healthcheck response."""
-    assert await llm.health() is True
+@pytest.mark.parametrize("input_data", ["Reply OK.", HealthCheckResult(message="OK")])
+async def test_llm_query_text_and_structured_input(
+    llm: LLM, input_data: str | HealthCheckResult
+):
+    """Validate text and structured queries against the explicitly enabled live provider."""
+    result = await llm.query(Instruction.HEALTH_CHECK, input_data, HealthCheckResult)
+
+    assert result == HealthCheckResult(message="OK")
 
 
 @pytest.mark.anyio
-async def test_llm_normalize(llm: LLM, raw_jpg: bytes, session_service: SessionService):
+async def test_llm_query_transformation(
+    llm: LLM, raw_jpg: bytes, session_service: SessionService
+):
     """Computes rotation and cropping of the form photo, so the final image contains only the form in basic position"""
     images = ImageService(Settings())
     normalized = images.normalize(raw_jpg)
-    result = await llm.scan(Instruction.ROTATE_CROP, normalized, FormTransformation)
+    result = await llm.query(Instruction.ROTATE_CROP, normalized, FormTransformation)
     pprint(result)
     cropped = images.rotate_crop(normalized, result.rotate, result.crop)
     try:
@@ -56,9 +63,9 @@ async def test_llm_normalize(llm: LLM, raw_jpg: bytes, session_service: SessionS
 
 
 @pytest.mark.anyio
-async def test_llm_scan(llm: LLM, scan_jpg: bytes):
+async def test_llm_query_image(llm: LLM, scan_jpg: bytes):
     """Extract and validate a synthetic form using the explicitly enabled live provider."""
-    result = await llm.scan(Instruction.SCAN, scan_jpg, Form)
+    result = await llm.query(Instruction.SCAN, scan_jpg, Form)
 
     assert isinstance(result, Form)
     assert result.static_fields.activity_name.value == "Synthetic activity"

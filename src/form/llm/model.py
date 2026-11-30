@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,6 +14,10 @@ class LLMBase(BaseModel):
         strict=True,
         hide_input_in_errors=True,
     )
+
+
+class HealthCheckResult(LLMBase):
+    message: Literal["OK"] = "OK"
 
 
 class FieldType(Enum):

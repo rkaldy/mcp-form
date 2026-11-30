@@ -77,7 +77,7 @@ def image_service(settings: Settings) -> ImageService:
 def llm(
     mocker: MockerFixture, form_transformation: FormTransformation, form_data: Form
 ):
-    def scan(
+    def query(
         instruction: Instruction, _image: bytes, _output_type: type[LLMBase]
     ) -> LLMBase:
         if instruction == Instruction.ROTATE_CROP:
@@ -86,7 +86,7 @@ def llm(
             return form_data
 
     llm = mocker.create_autospec(LLM, instance=True)
-    llm.scan.side_effect = scan
+    llm.query.side_effect = query
     return llm
 
 

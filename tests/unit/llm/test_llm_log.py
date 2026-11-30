@@ -36,17 +36,17 @@ def long_form_response(
 
 
 @pytest.mark.anyio
-async def test_scan_truncates_debug_log_without_modifying_result(
+async def test_query_truncates_debug_log_without_modifying_result(
     mocker: MockerFixture,
     caplog: pytest.LogCaptureFixture,
     long_form_response: litellm.ModelResponse,
     scan_jpeg: bytes,
     llm: LLM,
 ):
-    """Public scan logs abbreviated nested text while returning the complete extraction."""
+    """Public query logs abbreviated nested text while returning the complete extraction."""
     mocker.patch("form.llm.llm.litellm.acompletion", return_value=long_form_response)
     with caplog.at_level(logging.DEBUG, logger="form.llm.llm"):
-        result = await llm.scan(Instruction.SCAN, scan_jpeg, Form)
+        result = await llm.query(Instruction.SCAN, scan_jpeg, Form)
 
     records = [record for record in caplog.records if record.name == "form.llm.llm"]
     assert len(records) == 1
@@ -67,15 +67,15 @@ async def test_scan_truncates_debug_log_without_modifying_result(
 
 
 @pytest.mark.anyio
-async def test_scan_does_not_log_form_without_debug(
+async def test_query_does_not_log_form_without_debug(
     mocker: MockerFixture,
     caplog: pytest.LogCaptureFixture,
     long_form_response: litellm.ModelResponse,
     scan_jpeg: bytes,
     llm: LLM,
 ):
-    """A normal scan produces no form payload log when debug logging is disabled."""
+    """A normal query produces no form payload log when debug logging is disabled."""
     mocker.patch("form.llm.llm.litellm.acompletion", return_value=long_form_response)
     with caplog.at_level(logging.INFO, logger="form.llm.llm"):
-        await llm.scan(Instruction.SCAN, scan_jpeg, Form)
+        await llm.query(Instruction.SCAN, scan_jpeg, Form)
     assert not [record for record in caplog.records if record.name == "form.llm.llm"]
