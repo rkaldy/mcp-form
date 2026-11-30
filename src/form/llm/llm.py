@@ -16,6 +16,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from form.exceptions import FatalError
 from form.llm.instruction import Instruction
+from form.llm.instructions import HEALTH_CHECK
 from form.llm.model import HealthCheckResult, LLMBase
 from form.settings import Settings, get_settings
 
@@ -91,7 +92,7 @@ class LLM:
                 model=self.model,
                 api_key=self.api_key.get_secret_value(),
                 messages=[
-                    {"role": "system", "content": instruction.value},
+                    {"role": "system", "content": instruction.text},
                     {"role": "user", "content": content},
                 ],
                 response_format=output_type,
@@ -132,7 +133,7 @@ class LLM:
 
     async def health(self) -> bool:
         """Check the LLM is ready to user"""
-        await self.query(Instruction.HEALTH_CHECK, "Reply Ok", HealthCheckResult)
+        await self.query(HEALTH_CHECK, "Reply Ok", HealthCheckResult)
         return True
 
 

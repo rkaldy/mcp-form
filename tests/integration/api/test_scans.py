@@ -14,6 +14,7 @@ from form.api.models import ScanResult
 from form.app import app
 from form.database.database import Database
 from form.llm.instruction import Instruction
+from form.llm.instructions import ROTATE_CROP
 from form.llm.llm import LLM
 from form.llm.model import (
     BoundingBox,
@@ -80,7 +81,7 @@ def llm(
     def query(
         instruction: Instruction, _image: bytes, _output_type: type[LLMBase]
     ) -> LLMBase:
-        if instruction == Instruction.ROTATE_CROP:
+        if instruction == ROTATE_CROP:
             return form_transformation
         else:
             return form_data
