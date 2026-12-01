@@ -1,15 +1,21 @@
 """Read extraction from the real test database and mock only Google Sheets access."""
 
+import json
 from datetime import UTC, date, datetime
 from sqlite3 import Connection
 from uuid import uuid4
 
+import litellm
 import pytest
+from pydantic import JsonValue
 from pytest_mock import MockerFixture
 
 from form.crud.session import SessionCRUD
-from form.exceptions import FatalError, UserInputError
+from form.exceptions import FatalError, ProcessingError, UserInputError
+from form.llm.llm import LLM
+from form.llm.model import Name
 from form.model.form import Form
+from form.model.processing import Match, MatchNameRequest, MatchNameResponse
 from form.model.session import Session, SessionStatus
 from form.service.processing import ProcessingService
 from form.service.session import SessionService
@@ -18,9 +24,10 @@ from form.settings import Settings
 
 @pytest.fixture
 def processing(
-    settings: Settings, session_service: SessionService
+    settings: Settings, session_service: SessionService, llm
 ) -> ProcessingService:
-    return ProcessingService(settings, session_service)
+    llm.query.return_value = MatchNameResponse(matches=[])
+    return ProcessingService(settings, session_service, llm)
 
 
 @pytest.fixture
@@ -172,3 +179,259 @@ async def test_processing_input_error_preserves_reviewable_session(
     stored = SessionCRUD().get(db_conn, review_session.session_id)
     assert stored is not None and stored.status == SessionStatus.FINISHED
     await session_service.delete(review_session.session_id)
+
+
+@pytest.mark.parametrize("leading_name", [None, "Zzz Other"])
+def test_write_members_updates_matched_name(
+    processing: ProcessingService,
+    form: Form,
+    spreadsheet,
+    llm,
+    leading_name: str | None,
+):
+    """Use the matched spreadsheet spelling and update attendance without inserting a row."""
+    person = Name(first_name="T.", surname="Persom")
+    form.table_fields[0].name.value = person
+    members = spreadsheet.worksheets.return_value[0]
+    members.get_all_values.return_value[2][-1] = "2"
+    if leading_name is not None:
+        members.get_all_values.return_value.insert(2, ["1", leading_name])
+    llm.query.return_value = MatchNameResponse(
+        matches=[Match(new_name=person, existing_name="Person Test", confidence=1)]
+    )
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    llm.query.assert_awaited_once_with(
+        "form.service.processing.match_names",
+        MatchNameRequest(
+            new_names=[person],
+            existing_names=["Person Test"]
+            if leading_name is None
+            else [leading_name, "Person Test"],
+        ),
+        MatchNameResponse,
+    )
+    assert all("insertDimension" not in request for request in requests)
+    assert all("appendDimension" not in request for request in requests)
+    row_index = 2 if leading_name is None else 3
+    assert member_value(requests, row_index, 1) == {"stringValue": "Person Test"}
+    assert member_value(requests, row_index, 4) == {"numberValue": 3}
+
+
+def test_write_members_reuses_match_after_inserting_unmatched_name(
+    processing: ProcessingService, form: Form, spreadsheet, llm
+):
+    """Only unmatched names insert rows; later matches use the shifted existing row."""
+    matched = form.table_fields[0].model_copy(deep=True)
+    person = Name(first_name="T.", surname="Person")
+    matched.name.value = person
+    form.table_fields[0].name.value = Name(first_name="New", surname="Aaa")
+    form.table_fields.append(matched)
+    llm.query.return_value = MatchNameResponse(
+        matches=[
+            Match(
+                new_name=person,
+                existing_name="Person Test",
+                confidence=80,
+            )
+        ]
+    )
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    insertions = [
+        request["insertDimension"]
+        for request in requests
+        if "insertDimension" in request
+    ]
+    assert insertions == [
+        {
+            "range": {
+                "sheetId": 43,
+                "dimension": "ROWS",
+                "startIndex": 2,
+                "endIndex": 3,
+            },
+            "inheritFromBefore": True,
+        }
+    ]
+    assert member_value(requests, 2, 1) == {"stringValue": "Aaa New"}
+    assert member_value(requests, 3, 1) == {"stringValue": "Person Test"}
+    assert member_value(requests, 3, 4) == {"numberValue": 1}
+
+
+@pytest.mark.parametrize("invalid_part", ["new_name", "existing_name"])
+def test_write_members_rejects_names_outside_match_request(
+    processing: ProcessingService,
+    form: Form,
+    spreadsheet,
+    llm,
+    invalid_part: str,
+):
+    """An invented input or spreadsheet name cannot be used to prepare a remote write."""
+    person = form.table_fields[0].name.value
+    assert person is not None
+    llm.query.return_value = MatchNameResponse(
+        matches=[
+            Match(
+                new_name=Name(first_name="Other", surname="Person")
+                if invalid_part == "new_name"
+                else person,
+                existing_name="Unknown Person"
+                if invalid_part == "existing_name"
+                else "Person Test",
+                confidence=100,
+            )
+        ]
+    )
+
+    with pytest.raises(ProcessingError, match="outside the request"):
+        processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    spreadsheet.batch_update.assert_not_called()
+
+
+def test_write_members_skips_empty_names_in_match_request(
+    processing: ProcessingService, form: Form, spreadsheet, llm
+):
+    """Exclude empty names and blank spreadsheet cells from the matching request."""
+    empty = form.table_fields[0].model_copy(deep=True)
+    empty.name.value = Name(first_name=" ", surname=None)
+    missing = empty.model_copy(deep=True)
+    missing.name.value = None
+    form.table_fields.extend([empty, missing])
+    spreadsheet.worksheets.return_value[0].get_all_values.return_value.append(
+        ["2", " "]
+    )
+
+    processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    request = llm.query.call_args.args[1]
+    assert request.new_names == [Name(first_name="Test", surname="Person")]
+    assert request.existing_names == ["Person Test"]
+
+
+def member_value(requests: list[dict], row: int, column: int) -> JsonValue:
+    """Read a cell value from the Google Sheets requests sent at the external boundary."""
+    return next(
+        request["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]
+        for request in requests
+        if "updateCells" in request
+        and request["updateCells"]["start"]["rowIndex"] == row
+        and request["updateCells"]["start"]["columnIndex"] == column
+    )
+
+
+def test_processing_matches_names_with_structured_llm_response(
+    settings: Settings,
+    session_service: SessionService,
+    form: Form,
+    spreadsheet,
+    mocker: MockerFixture,
+):
+    """The actual query serializes the name request and validates the JSON match list."""
+    completion = mocker.patch(
+        "form.llm.llm.litellm.acompletion",
+        return_value=litellm.ModelResponse(
+            choices=[
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "matches": [
+                                    {
+                                        "new_name": {
+                                            "first_name": "Test",
+                                            "surname": "Person",
+                                        },
+                                        "existing_name": "Person Test",
+                                        "confidence": 100,
+                                    }
+                                ]
+                            }
+                        ),
+                    }
+                }
+            ]
+        ),
+    )
+    processing = ProcessingService(settings, session_service, LLM(settings))
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    input_data = completion.call_args.kwargs["messages"][1]["content"][0]["text"]
+    assert json.loads(input_data) == {
+        "new_names": [{"first_name": "Test", "surname": "Person"}],
+        "existing_names": ["Person Test"],
+    }
+    assert completion.call_args.kwargs["response_format"] is MatchNameResponse
+    assert all("insertDimension" not in request for request in requests)
+    assert member_value(requests, 2, 1) == {"stringValue": "Person Test"}
+
+
+def test_write_members_inserts_exact_name_without_response_match(
+    processing: ProcessingService, form: Form, spreadsheet, llm
+):
+    """An exact spreadsheet spelling still inserts when the response has no match."""
+    llm.query.return_value = MatchNameResponse(matches=[])
+    spreadsheet.worksheets.return_value[0].get_all_values.return_value[2][-1] = "2"
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    assert any("insertDimension" in request for request in requests)
+    assert member_value(requests, 3, 1) == {"stringValue": "Person Test"}
+    assert member_value(requests, 3, 4) == {"numberValue": 1}
+
+
+@pytest.mark.parametrize("same_target", [False, True])
+def test_write_members_rejects_duplicate_response_names(
+    processing: ProcessingService, form: Form, spreadsheet, llm, same_target: bool
+):
+    """Reject duplicate input-name matches instead of arbitrarily choosing the first."""
+    person = form.table_fields[0].name.value
+    assert person is not None
+    spreadsheet.worksheets.return_value[0].get_all_values.return_value.append(
+        ["2", "Person Other", "", "", ""]
+    )
+    llm.query.return_value = MatchNameResponse(
+        matches=[
+            Match(new_name=person, existing_name="Person Test", confidence=100),
+            Match(
+                new_name=person.model_copy(),
+                existing_name="Person Test" if same_target else "Person Other",
+                confidence=80,
+            ),
+        ]
+    )
+
+    with pytest.raises(ProcessingError, match="multiple matches for one name"):
+        processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    spreadsheet.fetch_sheet_metadata.assert_not_called()
+    spreadsheet.batch_update.assert_not_called()
+
+
+def test_write_members_updates_original_match_after_identical_unmatched_insertion(
+    processing: ProcessingService, form: Form, spreadsheet, llm
+):
+    """An inserted identical spelling must not divert a later match from its original row."""
+    person = Name(first_name="T.", surname="Person")
+    matched = form.table_fields[0].model_copy(deep=True)
+    matched.name.value = person
+    form.table_fields.append(matched)
+    members = spreadsheet.worksheets.return_value[0]
+    members.get_all_values.return_value[2][-1] = "2"
+    members.get_all_values.return_value.insert(2, ["1", "Zzz Other"])
+    llm.query.return_value = MatchNameResponse(
+        matches=[Match(new_name=person, existing_name="Person Test", confidence=100)]
+    )
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    assert sum("insertDimension" in request for request in requests) == 1
+    assert member_value(requests, 2, 1) == {"stringValue": "Person Test"}
+    assert member_value(requests, 2, 4) == {"numberValue": 1}
+    assert member_value(requests, 4, 1) == {"stringValue": "Person Test"}
+    assert member_value(requests, 4, 4) == {"numberValue": 3}

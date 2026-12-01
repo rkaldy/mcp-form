@@ -13,7 +13,9 @@ from gspread.utils import a1_to_rowcol, absolute_range_name, rowcol_to_a1
 from pydantic import JsonValue
 
 from form.exceptions import FatalError, ProcessingError, UserInputError
+from form.llm.llm import LLM
 from form.model.form import Form
+from form.model.processing import MatchNameRequest, MatchNameResponse
 from form.model.session import Session, SessionStatus
 from form.service.session import SessionService
 from form.settings import Settings
@@ -119,9 +121,10 @@ class Sheet:
 
 
 class ProcessingService:
-    def __init__(self, settings: Settings, sessions: SessionService):
+    def __init__(self, settings: Settings, sessions: SessionService, llm: LLM):
         self.target_spreadsheet = settings.target_spreadsheet
         self.sessions = sessions
+        self.llm = llm
 
     async def process(self, session_id: UUID):
         session: Session | None = None
@@ -232,6 +235,55 @@ class ProcessingService:
 
         return activity_name, requests
 
+    def _match_names(
+        self, form: Form, sheet: Sheet, start_cell: str
+    ) -> MatchNameResponse:
+        """Match names in the synchronous processing worker before preparing writes."""
+        first_row, name_col = a1_to_rowcol(start_cell)
+        request = MatchNameRequest(
+            new_names=[
+                member.name.value
+                for member in form.table_fields
+                if member.name.value is not None
+                and any(
+                    part and part.strip()
+                    for part in (
+                        member.name.value.first_name,
+                        member.name.value.surname,
+                    )
+                )
+            ],
+            existing_names=[
+                row[name_col - 1]
+                for row in sheet.rows[first_row - 1 :]
+                if name_col <= len(row) and row[name_col - 1]
+            ],
+        )
+        if not request.new_names or not request.existing_names:
+            return MatchNameResponse(matches=[])
+        # do_process runs in a worker thread; Google Sheets remains synchronous.
+        result = asyncio.run(
+            self.llm.query(
+                "form.service.processing.match_names", request, MatchNameResponse
+            )
+        )
+        if any(
+            match.new_name not in request.new_names
+            or match.existing_name not in request.existing_names
+            for match in result.matches
+        ):
+            raise ProcessingError("Name matching returned a name outside the request")
+        if len(
+            {
+                (match.new_name.first_name, match.new_name.surname)
+                for match in result.matches
+            }
+        ) != len(result.matches):
+            raise ProcessingError(
+                "Name matching returned multiple matches for one name"
+            )
+        return result
+
     def write_members(
         self, form: Form, activity_name: str, spreadsheet: Spreadsheet
     ) -> list[dict[str, JsonValue]]:
@@ -262,6 +314,18 @@ class ProcessingService:
         if member_start is None:
             raise ProcessingError("V seznamu rodin nelze najít začátek seznamu členů.")
         first_member_row, name_col = member_start[0], member_start[1] + 1
+        name_matches = self._match_names(
+            form, sheet, rowcol_to_a1(first_member_row + 1, name_col + 1)
+        )
+        # Inserted rows with identical text must not replace the original match target.
+        matched_rows = {
+            match.existing_name: next(
+                row
+                for row in sheet.rows[first_member_row:]
+                if name_col < len(row) and row[name_col] == match.existing_name
+            )
+            for match in name_matches.matches
+        }
         city_options = self._city_options(spreadsheet, worksheet.title)
         grid_rows = worksheet.row_count
         requests: list[dict[str, JsonValue]] = []
@@ -276,21 +340,28 @@ class ProcessingService:
             )
             if not name:
                 continue
-            name_key = bytes_key(name)
-            member_row = first_member_row
-            while member_row < sheet.row_count:
-                row = sheet.rows[member_row]
-                existing = row[name_col] if name_col < len(row) else ""
-                if not existing or existing == name or bytes_key(existing) > name_key:
-                    break
-                member_row += 1
-            existing = (
-                sheet.rows[member_row][name_col]
-                if member_row < sheet.row_count
-                and name_col < len(sheet.rows[member_row])
-                else ""
+            match = next(
+                (match for match in name_matches.matches if match.new_name == person),
+                None,
             )
-            if existing != name:
+            if match is not None:
+                name = match.existing_name
+            name_key = bytes_key(name)
+            if match is not None:
+                member_row = next(
+                    index
+                    for index in range(first_member_row, sheet.row_count)
+                    if sheet.rows[index] is matched_rows[match.existing_name]
+                )
+            else:
+                member_row = first_member_row
+                while member_row < sheet.row_count:
+                    row = sheet.rows[member_row]
+                    existing = row[name_col] if name_col < len(row) else ""
+                    if not existing or bytes_key(existing) > name_key:
+                        break
+                    member_row += 1
+            if match is None:
                 if member_row == grid_rows:
                     requests.append(
                         {

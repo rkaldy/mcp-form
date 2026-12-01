@@ -15,6 +15,7 @@ def test_write_activity_counts_table_rows(
     settings: Settings,
     session_service: SessionService,
     form: Form,
+    llm,
     participants: int,
 ):
     """Write the number of scanned participant rows into the attendance column."""
@@ -35,7 +36,7 @@ def test_write_activity_counts_table_rows(
     original = form.table_fields[0]
     form.table_fields = [original.model_copy(deep=True) for _ in range(participants)]
 
-    _, requests = ProcessingService(settings, session_service).write_activity(
+    _, requests = ProcessingService(settings, session_service, llm).write_activity(
         form, spreadsheet
     )
 

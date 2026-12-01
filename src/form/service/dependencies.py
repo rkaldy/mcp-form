@@ -41,5 +41,6 @@ def get_scan_service(
 def get_processing_service(
     settings: Annotated[Settings, Depends(get_settings)],
     sessions: Annotated[SessionService, Depends(get_session_service)],
+    llm: Annotated[LLM, Depends(get_llm)],
 ) -> ProcessingService:
-    return ProcessingService(settings, sessions)
+    return ProcessingService(settings, sessions, llm)
