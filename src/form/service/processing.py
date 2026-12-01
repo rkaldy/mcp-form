@@ -245,7 +245,6 @@ class ProcessingService:
     def _match_names(
         self, form: Form, sheet: Sheet, first_row: int, name_col: int
     ) -> dict[NameKey, str]:
-        """Match names using zero-based sheet indexes in the synchronous worker."""
         request = MatchNameRequest(
             new_names=[
                 member.name.value
@@ -315,7 +314,9 @@ class ProcessingService:
             activity_name,
         )
         if activity is None:
-            raise UserInputError("V seznamu rodin chybí sloupec pro danou akci.")
+            raise UserInputError(
+                f"V seznamu rodin chybí sloupec s akcí {activity_name}."
+            )
         activity_col = activity[1]
         member_start = sheet.find("A1", "A10")
         if member_start is None:

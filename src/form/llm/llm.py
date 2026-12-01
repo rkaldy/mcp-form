@@ -133,8 +133,7 @@ class LLM:
         raise FatalError(message)
 
     async def health(self) -> bool:
-        """Check the LLM is ready to user"""
-        await self.query("form.llm.health_check", "Reply Ok", HealthCheckResult)
+        await self.query("form.llm.health_check", "Reply OK", HealthCheckResult)
         return True
 
 

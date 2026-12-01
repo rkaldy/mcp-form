@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 from pydantic_settings import SettingsConfigDict
 
+from form.database.database import Database
 from form.llm.llm import LLM
 from form.llm.model import FormTransformation, HealthCheckResult, Name
 from form.model.form import Form
@@ -47,11 +48,11 @@ async def test_llm_query_text_and_structured_input(
 
 
 @pytest.mark.anyio
-async def test_llm_query_transformation(
-    llm: LLM, raw_jpg: bytes, session_service: SessionService
-):
+async def test_llm_query_transformation(llm: LLM, database: Database, raw_jpg: bytes):
     """Computes rotation and cropping of the form photo, so the final image contains only the form in basic position"""
-    images = ImageService(Settings())
+    settings = Settings()
+    sessions = SessionService(settings, database)
+    images = ImageService(settings)
     normalized = images.normalize(raw_jpg)
     result = await llm.query(
         "form.service.scan.rotate_crop", normalized, FormTransformation
@@ -59,9 +60,9 @@ async def test_llm_query_transformation(
     pprint(result)
     cropped = images.rotate_crop(normalized, result.rotate, result.crop)
     try:
-        await session_service.save_image(UUID(int=0), cropped)
+        await sessions.save_image(UUID(int=0), cropped)
     finally:
-        await session_service.delete(UUID(int=0))
+        await sessions.delete(UUID(int=0))
 
 
 @pytest.mark.anyio
@@ -84,22 +85,24 @@ async def test_llm_query_match_names(llm: LLM):
         new_names=[
             Name(first_name="Karel", surname="Novák"),
             Name(first_name="J.", surname="Svobodová"),
-            Name(first_name="Petr", surname="Dvořak"),
+            Name(first_name="Petr", surname="Lajšman"),
             Name(first_name="Viktor", surname="Zahradník"),
+            Name(first_name="Robert", surname="Kulhánek"),
         ],
-        existing_names=["Novák Karel", "Svobodová Jana", "Dvořák Petr"],
+        existing_names=["Novák Karel", "Svobodová Jana", "Laušman Petr", "Zahradník"],
     )
 
     result = await llm.query(
         "form.service.processing.match_names", request, MatchNameResponse
     )
+    pprint(result)
 
-    assert len(result.matches) == 3
     assert {
         (match.new_name.first_name, match.new_name.surname): match.existing_name
         for match in result.matches
     } == {
         ("Karel", "Novák"): "Novák Karel",
         ("J.", "Svobodová"): "Svobodová Jana",
-        ("Petr", "Dvořak"): "Dvořák Petr",
+        ("Petr", "Lajšman"): "Laušman Petr",
+        ("Viktor", "Zahradník"): "Zahradník",
     }

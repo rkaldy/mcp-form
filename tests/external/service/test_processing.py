@@ -10,6 +10,7 @@ import pytest
 from pydantic import JsonValue
 
 from form.crud.session import SessionCRUD
+from form.database.database import Database
 from form.llm.llm import LLM
 from form.model.session import Session, SessionStatus
 from form.service.processing import ProcessingService
@@ -24,11 +25,10 @@ def form_data() -> JsonValue:
 
 
 @pytest.mark.anyio
-async def test_process(
-    form_data: JsonValue, session_service: SessionService, db_conn: Connection
-):
+async def test_process(form_data: JsonValue, database: Database, db_conn: Connection):
     """Write the supplied form, verify the new activity values and remove the inserted row."""
     settings = Settings()
+    sessions = SessionService(settings, database)
     session = Session(
         session_id=uuid4(),
         created_at=datetime.now(UTC),
@@ -36,6 +36,6 @@ async def test_process(
         status=SessionStatus.REVIEWING,
     )
     SessionCRUD().create(db_conn, session)
-    await ProcessingService(settings, session_service, LLM(settings)).process(
+    await ProcessingService(settings, sessions, LLM(settings)).process(
         session.session_id
     )
