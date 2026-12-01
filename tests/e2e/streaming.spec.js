@@ -205,6 +205,9 @@ test.describe('recoverable review error', () => {
     await expect(alert.locator('.error-title')).toHaveText('Chybně zadaná hodnota');
     await expect(alert.locator('.error-details')).toHaveText('Zkontrolujte datum.');
     await expect(page.getByRole('heading', { name: 'Zkontroluj tato pole' })).toBeVisible();
+    const alertBounds = await alert.boundingBox();
+    const firstFieldBounds = await page.getByRole('group', { name: 'Datum', exact: true }).boundingBox();
+    expect(alertBounds.y + alertBounds.height).toBeLessThanOrEqual(firstFieldBounds.y);
     await expect(page.getByRole('textbox', { name: 'Datum', exact: true })).toHaveValue('9.11.2026');
     await expect(page.getByRole('textbox', { name: 'Jméno účastníka: Jméno' })).toHaveValue('Eva');
     await expect(page.getByRole('textbox', { name: 'Jméno účastníka: Příjmení' })).toHaveValue('Ukázková');

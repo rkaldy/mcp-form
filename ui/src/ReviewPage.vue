@@ -180,6 +180,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="review-page" aria-labelledby="review-heading">
     <h1 id="review-heading" ref="heading" tabindex="-1">Zkontroluj tato pole</h1>
+    <ErrorMessage :message="error" />
     <form novalidate :aria-busy="submitting" @submit.prevent="submit">
       <div class="review-table">
         <div v-for="(field, index) in fields" :key="field.path" class="review-row" role="group" :aria-labelledby="`label-${index}`">
@@ -232,7 +233,6 @@ onBeforeUnmount(() => {
         <span v-if="submitting" class="spinner" aria-hidden="true"></span>
         {{ submitting ? 'Zpracováváme…' : 'Odeslat' }}
       </button>
-      <ErrorMessage :message="error" />
       <span class="visually-hidden" role="status">{{ submitting ? 'Zpracováváme formulář…' : '' }}</span>
     </form>
     <dialog
