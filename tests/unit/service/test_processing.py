@@ -197,7 +197,7 @@ def test_write_members_updates_matched_name(
     if leading_name is not None:
         members.get_all_values.return_value.insert(2, ["1", leading_name])
     llm.query.return_value = MatchNameResponse(
-        matches=[Match(new_name=person, existing_name="Person Test", confidence=1)]
+        matches=[Match(new_name=person, existing_name="Person Test", confidence=81)]
     )
 
     requests = processing.write_members(form, "Synthetic activity", spreadsheet)
@@ -233,7 +233,7 @@ def test_write_members_reuses_match_after_inserting_unmatched_name(
             Match(
                 new_name=person,
                 existing_name="Person Test",
-                confidence=80,
+                confidence=81,
             )
         ]
     )
@@ -435,3 +435,93 @@ def test_write_members_updates_original_match_after_identical_unmatched_insertio
     assert member_value(requests, 2, 4) == {"numberValue": 1}
     assert member_value(requests, 4, 1) == {"stringValue": "Person Test"}
     assert member_value(requests, 4, 4) == {"numberValue": 3}
+
+
+@pytest.mark.parametrize("confidence,matched", [(80, False), (81, True)])
+def test_write_members_accepts_only_matches_above_confidence_threshold(
+    processing: ProcessingService,
+    form: Form,
+    spreadsheet,
+    llm,
+    confidence: int,
+    matched: bool,
+):
+    """An accepted match updates the canonical row; confidence 80 inserts instead."""
+    person = Name(first_name="T.", surname="Aaa")
+    form.table_fields[0].name.value = person
+    llm.query.return_value = MatchNameResponse(
+        matches=[
+            Match(new_name=person, existing_name="Person Test", confidence=confidence)
+        ]
+    )
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    assert any("insertDimension" in request for request in requests) is not matched
+    assert member_value(requests, 2, 1) == {
+        "stringValue": "Person Test" if matched else "Aaa T."
+    }
+
+
+@pytest.mark.parametrize("surname,row_index", [("Aaa", 2), ("Černý", 3), ("Žák", 4)])
+def test_write_members_inserts_new_names_in_czech_alphabetical_order(
+    processing: ProcessingService,
+    form: Form,
+    spreadsheet,
+    surname: str,
+    row_index: int,
+):
+    """Insert before, between, or after existing names using Czech alphabetical order."""
+    form.table_fields[0].name.value = Name(first_name="Test", surname=surname)
+    members = spreadsheet.worksheets.return_value[0]
+    members.get_all_values.return_value[2:] = [
+        ["1", "Adam Test", "", "", ""],
+        ["2", "Novák Test", "", "", ""],
+    ]
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    insertion = next(
+        request["insertDimension"]
+        for request in requests
+        if "insertDimension" in request
+    )
+    assert insertion == {
+        "range": {
+            "sheetId": 43,
+            "dimension": "ROWS",
+            "startIndex": row_index,
+            "endIndex": row_index + 1,
+        },
+        "inheritFromBefore": True,
+    }
+    assert member_value(requests, row_index, 1) == {"stringValue": f"{surname} Test"}
+
+
+def test_write_members_appends_when_new_name_reaches_grid_boundary(
+    processing: ProcessingService, form: Form, spreadsheet
+):
+    """Grow a full grid before writing a name sorted after its last existing member."""
+    form.table_fields[0].name.value = Name(first_name="Test", surname="Zzz")
+    members = spreadsheet.worksheets.return_value[0]
+    members.row_count = len(members.get_all_values.return_value)
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    assert {
+        "appendDimension": {"sheetId": 43, "dimension": "ROWS", "length": 1}
+    } in requests
+    assert all("insertDimension" not in request for request in requests)
+    assert member_value(requests, 3, 1) == {"stringValue": "Zzz Test"}
+
+
+def test_write_members_reports_missing_member_start(
+    processing: ProcessingService, form: Form, spreadsheet, llm
+):
+    """A missing member marker produces a processing error before looking up matches."""
+    spreadsheet.worksheets.return_value[0].get_all_values.return_value[2][0] = ""
+
+    with pytest.raises(ProcessingError, match="začátek seznamu členů"):
+        processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    llm.query.assert_not_awaited()

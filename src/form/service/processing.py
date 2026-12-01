@@ -14,12 +14,19 @@ from pydantic import JsonValue
 
 from form.exceptions import FatalError, ProcessingError, UserInputError
 from form.llm.llm import LLM
+from form.llm.model import Name
 from form.model.form import Form
 from form.model.processing import MatchNameRequest, MatchNameResponse
 from form.model.session import Session, SessionStatus
 from form.service.session import SessionService
 from form.settings import Settings
 from form.utils import GoogleSpreadsheet
+
+NameKey = tuple[str | None, str | None]
+
+
+def name_key(name: Name) -> NameKey:
+    return name.first_name, name.surname
 
 
 class Sheet:
@@ -236,10 +243,9 @@ class ProcessingService:
         return activity_name, requests
 
     def _match_names(
-        self, form: Form, sheet: Sheet, start_cell: str
-    ) -> MatchNameResponse:
-        """Match names in the synchronous processing worker before preparing writes."""
-        first_row, name_col = a1_to_rowcol(start_cell)
+        self, form: Form, sheet: Sheet, first_row: int, name_col: int
+    ) -> dict[NameKey, str]:
+        """Match names using zero-based sheet indexes in the synchronous worker."""
         request = MatchNameRequest(
             new_names=[
                 member.name.value
@@ -254,15 +260,15 @@ class ProcessingService:
                 )
             ],
             existing_names=[
-                row[name_col - 1]
-                for row in sheet.rows[first_row - 1 :]
-                if name_col <= len(row) and row[name_col - 1]
+                row[name_col]
+                for row in sheet.rows[first_row:]
+                if name_col < len(row) and row[name_col]
             ],
         )
         if not request.new_names or not request.existing_names:
-            return MatchNameResponse(matches=[])
+            return {}
         # do_process runs in a worker thread; Google Sheets remains synchronous.
-        result = asyncio.run(
+        response = asyncio.run(
             self.llm.query(
                 "form.service.processing.match_names", request, MatchNameResponse
             )
@@ -270,19 +276,20 @@ class ProcessingService:
         if any(
             match.new_name not in request.new_names
             or match.existing_name not in request.existing_names
-            for match in result.matches
+            for match in response.matches
         ):
             raise ProcessingError("Name matching returned a name outside the request")
-        if len(
-            {
-                (match.new_name.first_name, match.new_name.surname)
-                for match in result.matches
-            }
-        ) != len(result.matches):
+        if len({name_key(match.new_name) for match in response.matches}) != len(
+            response.matches
+        ):
             raise ProcessingError(
                 "Name matching returned multiple matches for one name"
             )
-        return result
+        return {
+            name_key(match.new_name): match.existing_name
+            for match in response.matches
+            if match.confidence > 80
+        }
 
     def write_members(
         self, form: Form, activity_name: str, spreadsheet: Spreadsheet
@@ -313,19 +320,17 @@ class ProcessingService:
         member_start = sheet.find("A1", "A10")
         if member_start is None:
             raise ProcessingError("V seznamu rodin nelze najít začátek seznamu členů.")
-        first_member_row, name_col = member_start[0], member_start[1] + 1
-        name_matches = self._match_names(
-            form, sheet, rowcol_to_a1(first_member_row + 1, name_col + 1)
-        )
-        # Inserted rows with identical text must not replace the original match target.
-        matched_rows = {
-            match.existing_name: next(
-                row
-                for row in sheet.rows[first_member_row:]
-                if name_col < len(row) and row[name_col] == match.existing_name
+        first_member_row, _ = member_start
+        name_matches = self._match_names(form, sheet, first_member_row, 1)
+        # Preserve the original targets when pending insertions duplicate their text.
+        matched_rows: dict[str, list[str]] = {}
+        for existing_name in set(name_matches.values()):
+            location = sheet.find(
+                f"B{first_member_row + 1}", f"B{sheet.row_count}", existing_name
             )
-            for match in name_matches.matches
-        }
+            if location is None:
+                raise ProcessingError("Matched name is missing from the member sheet")
+            matched_rows[existing_name] = sheet.rows[location[0]]
         city_options = self._city_options(spreadsheet, worksheet.title)
         grid_rows = worksheet.row_count
         requests: list[dict[str, JsonValue]] = []
@@ -340,28 +345,23 @@ class ProcessingService:
             )
             if not name:
                 continue
-            match = next(
-                (match for match in name_matches.matches if match.new_name == person),
-                None,
-            )
-            if match is not None:
-                name = match.existing_name
-            name_key = bytes_key(name)
-            if match is not None:
+            matched_name = name_matches.get(name_key(person))
+            if matched_name is not None:
+                name = matched_name
                 member_row = next(
                     index
                     for index in range(first_member_row, sheet.row_count)
-                    if sheet.rows[index] is matched_rows[match.existing_name]
+                    if sheet.rows[index] is matched_rows[matched_name]
                 )
             else:
+                name_str = bytes_key(name)
                 member_row = first_member_row
                 while member_row < sheet.row_count:
                     row = sheet.rows[member_row]
-                    existing = row[name_col] if name_col < len(row) else ""
-                    if not existing or bytes_key(existing) > name_key:
+                    existing = row[1] if 1 < len(row) else ""
+                    if not existing or bytes_key(existing) > name_str:
                         break
                     member_row += 1
-            if match is None:
                 if member_row == grid_rows:
                     requests.append(
                         {
@@ -413,6 +413,7 @@ class ProcessingService:
                 }
                 city_options[member_row] = inherited_options
                 sheet.rows.insert(member_row, [])
+
             row = sheet.rows[member_row]
             row.extend([""] * max(0, max(activity_col, 3) + 1 - len(row)))
             attendance = int(row[activity_col]) if row[activity_col] else 0
