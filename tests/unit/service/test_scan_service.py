@@ -84,13 +84,17 @@ async def test_scan(
     llm.query.assert_awaited_once_with("form.service.scan.scan", b"stored-jpeg", Form)
     image_service.normalize.assert_not_called()
     assert [item.path for item in reviews] == [
+        "static_fields.activity_name",
         "static_fields.date",
         "table_fields.0.name",
     ]
-    assert reviews[0].label == "Datum realizace (od - do)"
-    assert reviews[0].type == FieldType.DATE
-    assert reviews[1].type == FieldType.NAME
-    assert reviews[1].bounding_box is None
+    by_path = {item.path: item for item in reviews}
+    assert by_path["static_fields.activity_name"].label == "Název aktivity"
+    assert by_path["static_fields.activity_name"].type == FieldType.STRING
+    assert by_path["static_fields.date"].label == "Datum realizace (od - do)"
+    assert by_path["static_fields.date"].type == FieldType.DATE
+    assert by_path["table_fields.0.name"].type == FieldType.NAME
+    assert by_path["table_fields.0.name"].bounding_box is None
     stored = SessionCRUD().get(db_conn, session.session_id)
     assert stored is not None and stored.status == SessionStatus.REVIEWING
 
@@ -116,6 +120,7 @@ async def test_review(
         ReviewRequest(
             session_id=review_session.session_id,
             reviews=[
+                Review(path="static_fields.activity_name", value="Corrected activity"),
                 Review(path="static_fields.date", value="2026-01-03"),
                 Review(
                     path="table_fields.0.name",
@@ -127,6 +132,7 @@ async def test_review(
     stored = SessionCRUD().get(db_conn, review_session.session_id)
     assert stored is not None and stored.status == SessionStatus.REVIEWING
     processed = Form.model_validate_json(json.dumps(stored.extracted_data))
+    assert processed.static_fields.activity_name.value == "Corrected activity"
     assert processed.static_fields.date.value == date(2026, 1, 3)
     assert processed.static_fields.date.confidence == 74
     assert processed.table_fields[0].name.value is not None
@@ -146,7 +152,9 @@ async def test_invalid_review_preserves_session(
         Review(path=item.path, value=item.value)
         for item in scan_service._review_fields(form)
     ]
-    reviews[0].value = "not a date"
+    next(
+        item for item in reviews if item.path == "static_fields.date"
+    ).value = "not a date"
     with pytest.raises(UserInputError, match="Chybně zadaná hodnota") as caught:
         await scan_service.review(
             ReviewRequest(session_id=review_session.session_id, reviews=reviews)
@@ -156,7 +164,9 @@ async def test_invalid_review_preserves_session(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("mode", ["missing", "unknown", "metadata", "negative", "huge"])
+@pytest.mark.parametrize(
+    "mode", ["missing", "missing_activity", "unknown", "metadata", "negative", "huge"]
+)
 async def test_invalid_review_paths_remove_session(
     scan_service: ScanService,
     review_session: Session,
@@ -172,6 +182,10 @@ async def test_invalid_review_paths_remove_session(
     ]
     if mode == "missing":
         reviews.pop()
+    elif mode == "missing_activity":
+        reviews = [
+            item for item in reviews if item.path != "static_fields.activity_name"
+        ]
     else:
         path = {
             "unknown": "unknown",
@@ -188,15 +202,20 @@ async def test_invalid_review_paths_remove_session(
     assert SessionCRUD().get(db_conn, review_session.session_id) is None
 
 
-def test_review_fields_excludes_fields_at_threshold(
+@pytest.mark.parametrize("activity_confidence", [0, 75, 100])
+def test_review_fields_at_threshold_still_include_activity(
     scan_service: ScanService,
     form: Form,
+    activity_confidence: int,
 ):
-    """Fields at the confidence threshold require no review, including table fields."""
+    """Only activity requires review when other fields reach the confidence threshold."""
+    form.static_fields.activity_name.confidence = activity_confidence
     form.static_fields.date.confidence = scan_service.confidence_threshold
     form.table_fields[0].name.confidence = scan_service.confidence_threshold
 
-    assert scan_service._review_fields(form) == []
+    assert [item.path for item in scan_service._review_fields(form)] == [
+        "static_fields.activity_name"
+    ]
 
 
 @pytest.mark.anyio
@@ -211,8 +230,13 @@ async def test_table_paths_include_row_indexes(
         item.name.confidence = 100
     await scan_service.sessions.save_image(session.session_id, b"stored-jpeg")
     reviews = await scan_service.scan(session.session_id)
-    assert [item.path for item in reviews] == ["table_fields.4.name"]
-    assert reviews[0].label == "Jméno a příjmení účastníka"
+    assert [item.path for item in reviews] == [
+        "static_fields.activity_name",
+        "table_fields.4.name",
+    ]
+    assert next(
+        item for item in reviews if item.path == "table_fields.4.name"
+    ).label == ("Jméno a příjmení účastníka")
 
 
 @pytest.mark.anyio

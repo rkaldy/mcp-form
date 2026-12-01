@@ -141,6 +141,9 @@ def processed_forms(processing_service, session_service: SessionService) -> list
 def expected_crops() -> dict[str, tuple[tuple[int, int], bytes]]:
     fixtures = Path(__file__).parents[1] / "fixtures"
     return {
+        "static_fields.activity_name": jpeg_pixels(
+            (fixtures / "field_activity.jpg").read_bytes()
+        ),
         "static_fields.date": jpeg_pixels((fixtures / "field_date.jpg").read_bytes()),
         "table_fields.4.name": jpeg_pixels((fixtures / "field_name.jpg").read_bytes()),
     }
@@ -163,7 +166,7 @@ async def test_scan_happy_path(
     processed_forms: list[Form],
     processing_service,
 ):
-    """Scan a form, verify both uncertain fields and crops, then process persisted corrections."""
+    """Review activity and uncertain fields with their crops, then process corrections."""
     async with client.stream(
         "POST", "/api/scan", content=form_image, headers={"Content-Type": "image/jpeg"}
     ) as response:
@@ -185,6 +188,13 @@ async def test_scan_happy_path(
     assert events[2].session_id == session_id
     assert events[0].reviews == events[1].reviews == []
     assert events[2].reviews == [
+        ToReview(
+            type=FieldType.STRING,
+            path="static_fields.activity_name",
+            label="Název aktivity",
+            value=form_data.static_fields.activity_name.value,
+            bounding_box=form_data.static_fields.activity_name.bounding_box,
+        ),
         ToReview(
             type=FieldType.DATE,
             path="static_fields.date",
@@ -216,6 +226,7 @@ async def test_scan_happy_path(
     review = ReviewRequest(
         session_id=session_id,
         reviews=[
+            Review(path="static_fields.activity_name", value="Corrected activity"),
             Review(path="static_fields.date", value="2026-11-09"),
             Review(
                 path="table_fields.4.name",
@@ -238,6 +249,7 @@ async def test_scan_happy_path(
     ]
     processing_service.process.assert_awaited_once_with(session_id)
     corrected = form_data.model_copy(deep=True)
+    corrected.static_fields.activity_name.value = "Corrected activity"
     corrected.static_fields.date.value = date(2026, 11, 9)
     corrected.table_fields[4].name.value = Name(first_name="Ivana", surname="Šmardová")
     assert processed_forms == [corrected]
@@ -245,14 +257,15 @@ async def test_scan_happy_path(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("scan_settings", [{"confidence_threshold": 50}], indirect=True)
-async def test_scan_happy_path_without_review(
+async def test_scan_requires_activity_review_above_confidence_threshold(
     client: httpx.AsyncClient,
     form_image: bytes,
     form_data: Form,
     processed_forms: list[Form],
     processing_service,
 ):
-    """Process an accepted extraction directly, without requesting user corrections."""
+    """Even a confident activity must be confirmed before processing the extraction."""
+    assert form_data.static_fields.activity_name.confidence == 100
     async with client.stream(
         "POST", "/api/scan", content=form_image, headers={"Content-Type": "image/jpeg"}
     ) as response:
@@ -263,12 +276,46 @@ async def test_scan_happy_path_without_review(
             async for line in response.aiter_lines()
         ]
 
-    assert len(events) == 4
+    assert len(events) == 3
     session_id = events[1].session_id
     assert session_id is not None
     assert events == [
         ScanResult(session_id=None, status=SessionStatus.NORMALIZING),
         ScanResult(session_id=session_id, status=SessionStatus.SCANNING),
+        ScanResult(
+            session_id=session_id,
+            status=SessionStatus.REVIEWING,
+            reviews=[
+                ToReview(
+                    type=FieldType.STRING,
+                    path="static_fields.activity_name",
+                    label="Název aktivity",
+                    value=form_data.static_fields.activity_name.value,
+                    bounding_box=form_data.static_fields.activity_name.bounding_box,
+                )
+            ],
+        ),
+    ]
+    processing_service.process.assert_not_awaited()
+
+    review = ReviewRequest(
+        session_id=session_id,
+        reviews=[
+            Review(
+                path="static_fields.activity_name",
+                value=form_data.static_fields.activity_name.value,
+            )
+        ],
+    )
+    async with client.stream(
+        "POST", "/api/scan/review", json=review.model_dump(mode="json")
+    ) as response:
+        assert response.status_code == 200
+        events = [
+            ScanResult.model_validate_json(line)
+            async for line in response.aiter_lines()
+        ]
+    assert events == [
         ScanResult(session_id=session_id, status=SessionStatus.PROCESSING),
         ScanResult(session_id=session_id, status=SessionStatus.FINISHED),
     ]
