@@ -9,6 +9,7 @@ from pydantic_settings import SettingsConfigDict
 from form.llm.llm import LLM
 from form.llm.model import FormTransformation, HealthCheckResult, Name
 from form.model.form import Form
+from form.model.processing import MatchNameRequest, MatchNameResponse
 from form.service.image import ImageService
 from form.service.session import SessionService
 from form.settings import Settings
@@ -74,3 +75,31 @@ async def test_llm_query_image(llm: LLM, scan_jpg: bytes):
     assert result.table_fields[0].name.value == Name(
         first_name="Test", surname="Participant"
     )
+
+
+@pytest.mark.anyio
+async def test_llm_query_match_names(llm: LLM):
+    """Match exact, initial, and misspelled synthetic names while omitting an unknown name."""
+    request = MatchNameRequest(
+        new_names=[
+            Name(first_name="Karel", surname="Novák"),
+            Name(first_name="J.", surname="Svobodová"),
+            Name(first_name="Petr", surname="Dvořak"),
+            Name(first_name="Viktor", surname="Zahradník"),
+        ],
+        existing_names=["Novák Karel", "Svobodová Jana", "Dvořák Petr"],
+    )
+
+    result = await llm.query(
+        "form.service.processing.match_names", request, MatchNameResponse
+    )
+
+    assert len(result.matches) == 3
+    assert {
+        (match.new_name.first_name, match.new_name.surname): match.existing_name
+        for match in result.matches
+    } == {
+        ("Karel", "Novák"): "Novák Karel",
+        ("J.", "Svobodová"): "Svobodová Jana",
+        ("Petr", "Dvořak"): "Dvořák Petr",
+    }
