@@ -50,20 +50,27 @@ def spreadsheet(mocker: MockerFixture):
         ["VZOR", "Synthetic activity"],
         ["", ""],
     ]
-    members = mocker.Mock()
-    members.id = 43
-    members.title = "Seznam unikátních rodin test"
-    members.row_count = 10
-    members.col_count = 5
-    members.get_all_values.return_value = [
-        ["", "", "", "", "Aktivity"],
-        ["", "", "", "", "Synthetic activity"],
-        ["1", "Person Test", "", "", ""],
-    ]
-    spreadsheet.worksheets.return_value = [members]
+
+    def member_sheet(title: str, sheet_id: int):
+        members = mocker.Mock()
+        members.id = sheet_id
+        members.title = title
+        members.row_count = 10
+        members.col_count = 5
+        members.get_all_values.return_value = [
+            ["", "", "", "", "Aktivity"],
+            ["", "", "", "", "Synthetic activity"],
+            ["1", "Person Test", "", "", ""],
+        ]
+        return members
+
+    members = member_sheet("Seznam unikátních rodin 1 - 6/2026 test", 43)
+    second_half_members = member_sheet("Seznam unikátních rodin 7 - 12/2026 test", 44)
+    spreadsheet.worksheets.return_value = [members, second_half_members]
     spreadsheet.worksheet.side_effect = {
         "Akce Oříšku": activity,
         members.title: members,
+        second_half_members.title: second_half_members,
     }.__getitem__
     spreadsheet.fetch_sheet_metadata.return_value = {"sheets": []}
     return spreadsheet
@@ -525,3 +532,75 @@ def test_write_members_reports_missing_member_start(
         processing.write_members(form, "Synthetic activity", spreadsheet)
 
     llm.query.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "activity_date,expected_title",
+    [
+        (date(2026, 6, 30), "Seznam unikátních rodin 1 - 6/2026"),
+        (date(2026, 7, 1), "Seznam unikátních rodin 7 - 12/2026 test"),
+        (date(2026, 12, 31), "Seznam unikátních rodin 7 - 12/2026 test"),
+        (date(2027, 1, 1), "Seznam unikátních rodin 1 - 6/2027 test"),
+    ],
+)
+def test_get_member_sheet_selects_activity_period(
+    mocker: MockerFixture, activity_date: date, expected_title: str
+):
+    """Select the activity's half-year and year while accepting worksheet suffixes."""
+    spreadsheet = mocker.Mock()
+    sheets = [
+        mocker.Mock(title=title)
+        for title in [
+            "Seznam unikátních rodin test",
+            "Seznam unikátních rodin 1 - 6/2025",
+            "Seznam unikátních rodin 1 - 6/2026",
+            "Seznam unikátních rodin 7 - 12/2026 test",
+            "Seznam unikátních rodin 1 - 6/2027 test",
+        ]
+    ]
+    spreadsheet.worksheets.return_value = sheets
+
+    worksheet = ProcessingService.get_member_sheet(spreadsheet, activity_date)
+
+    assert worksheet is next(sheet for sheet in sheets if sheet.title == expected_title)
+
+
+def test_get_member_sheet_rejects_other_periods(mocker: MockerFixture):
+    """Do not fall back to another half-year, another year, or a generic family sheet."""
+    spreadsheet = mocker.Mock()
+    spreadsheet.worksheets.return_value = [
+        mocker.Mock(title="Seznam unikátních rodin 1 - 6/2026"),
+        mocker.Mock(title="Seznam unikátních rodin 7 - 12/2025"),
+        mocker.Mock(title="Seznam unikátních rodin test"),
+    ]
+
+    with pytest.raises(ProcessingError, match="Seznam unikátních rodin 7 - 12/2026"):
+        ProcessingService.get_member_sheet(spreadsheet, date(2026, 7, 1))
+
+
+@pytest.mark.parametrize(
+    "activity_date,sheet_id", [(date(2026, 6, 30), 43), (date(2026, 7, 1), 44)]
+)
+def test_write_members_targets_activity_period(
+    processing: ProcessingService,
+    form: Form,
+    spreadsheet,
+    activity_date: date,
+    sheet_id: int,
+):
+    """Prepare member updates against the selected period rather than the first family sheet."""
+    form.static_fields.date.value = activity_date
+
+    requests = processing.write_members(form, "Synthetic activity", spreadsheet)
+
+    update = next(
+        request["updateCells"] for request in requests if "updateCells" in request
+    )
+    assert isinstance(update, dict)
+    start = update["start"]
+    assert isinstance(start, dict)
+    assert start["sheetId"] == sheet_id
+    selected = next(
+        sheet for sheet in spreadsheet.worksheets.return_value if sheet.id == sheet_id
+    )
+    spreadsheet.worksheet.assert_called_once_with(selected.title)

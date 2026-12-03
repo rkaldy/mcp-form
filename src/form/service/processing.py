@@ -8,7 +8,7 @@ from uuid import UUID
 
 # czech-sort is pure Python but does not publish typing metadata.
 from czech_sort import bytes_key  # type: ignore[import-untyped]
-from gspread import Spreadsheet
+from gspread import Spreadsheet, Worksheet
 from gspread.utils import a1_to_rowcol, absolute_range_name, rowcol_to_a1
 from pydantic import JsonValue
 
@@ -290,19 +290,29 @@ class ProcessingService:
             if match.confidence > 80
         }
 
-    def write_members(
-        self, form: Form, activity_name: str, spreadsheet: Spreadsheet
-    ) -> list[dict[str, JsonValue]]:
+    @staticmethod
+    def get_member_sheet(spreadsheet: Spreadsheet, activity_date: date) -> Worksheet:
+        period = "1 - 6" if activity_date.month <= 6 else "7 - 12"
+        prefix = f"Seznam unikátních rodin {period}/{activity_date.year}"
         worksheet = next(
             (
                 sheet
                 for sheet in spreadsheet.worksheets()
-                if sheet.title.startswith("Seznam unikátních rodin")
+                if sheet.title.startswith(prefix)
             ),
             None,
         )
         if worksheet is None:
-            raise ProcessingError("V tabulce chybí záložka Seznam unikátních rodin.")
+            raise ProcessingError(f"V tabulce chybí záložka '{prefix}'.")
+        return worksheet
+
+    def write_members(
+        self, form: Form, activity_name: str, spreadsheet: Spreadsheet
+    ) -> list[dict[str, JsonValue]]:
+        activity_date = form.static_fields.date.value
+        if activity_date is None:
+            raise UserInputError("Datum akce je povinné.")
+        worksheet = self.get_member_sheet(spreadsheet, activity_date)
         sheet = Sheet(spreadsheet, worksheet.title)
         activity_header = sheet.find("D1", "BA3")
         if activity_header is None:
