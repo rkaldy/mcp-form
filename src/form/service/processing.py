@@ -328,10 +328,7 @@ class ProcessingService:
                 f"V seznamu rodin chybí sloupec s akcí {activity_name}."
             )
         activity_col = activity[1]
-        member_start = sheet.find("A1", "A10")
-        if member_start is None:
-            raise ProcessingError("V seznamu rodin nelze najít začátek seznamu členů.")
-        first_member_row, _ = member_start
+        first_member_row = 4
         name_matches = self._match_names(form, sheet, first_member_row, 1)
         # Preserve the original targets when pending insertions duplicate their text.
         matched_rows: dict[str, list[str]] = {}
